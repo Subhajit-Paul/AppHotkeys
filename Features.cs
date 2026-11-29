@@ -109,15 +109,15 @@ internal static class Features
         SendMessage(box.Handle, 0x1501, new IntPtr(1), hint);
     }
 
-    internal static Binding Pick(Form owner, bool apps, IEnumerable<Binding> source)
+    internal static Binding Pick(Form owner, bool apps, IEnumerable<Binding> source, string title = null, string buttonText = null)
     {
-        using (var f = new Form { Text = apps ? "Find an app" : "Action palette", StartPosition = FormStartPosition.CenterParent, Size = new Size(640, 490) })
+        using (var f = new Form { Text = title ?? (apps ? "Find an app" : "Action palette"), StartPosition = FormStartPosition.CenterParent, Size = new Size(640, 490) })
         {
             LaunchStyle.Style(f);
             f.Padding = new Padding(18);
             var search = new TextBox { Dock = DockStyle.Top, AccessibleName = "Search" };
             var list = new ActionList { AccessibleName = apps ? "Installed apps" : "Saved actions" };
-            var go = new Button { Text = apps ? "Choose app" : "Open", Dock = DockStyle.Bottom, DialogResult = DialogResult.OK };
+            var go = new Button { Text = buttonText ?? (apps ? "Choose app" : "Open"), Dock = DockStyle.Bottom, DialogResult = DialogResult.OK };
             LaunchStyle.ButtonStyle(go, true);
             var empty = new Label { Text = "No matching actions", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter };
             var items = source.Select(b => new ActionRow { Name = b.Title, Action = b,
@@ -146,7 +146,7 @@ internal static class Features
         }
     }
 
-    internal static Binding Record(Form owner)
+    internal static Binding Record(Form owner, Action<Action<Binding>> setRecorder)
     {
         using (var f = new Form { Text = "Press a shortcut", ClientSize = new Size(470,100), StartPosition = FormStartPosition.CenterParent, KeyPreview = true })
         {
@@ -161,13 +161,187 @@ internal static class Features
                 if (flags != 0) { result = new Binding { Key = k, Modifiers = flags }; f.Close(); }
                 else if (k == Keys.Escape) f.Close();
             };
-            f.ShowDialog(owner); return result;
+            setRecorder(delegate(Binding chord) {
+                result = chord;
+                f.Close();
+            });
+            try { f.ShowDialog(owner); return result; }
+            finally { setRecorder(null); }
         }
     }
 }
 
 internal sealed partial class HotkeyWindow
 {
+    // Documented desktop defaults; availability varies by Windows version and settings.
+    internal static readonly Dictionary<int, Binding> WindowsDefaults = new[] {
+        new Binding { Modifiers = 8, Key = Keys.A, Name = "Quick settings" },
+        new Binding { Modifiers = 8, Key = Keys.B, Name = "Focus notification area" },
+        new Binding { Modifiers = 8, Key = Keys.C, Name = "Copilot (depends on Windows settings)" },
+        new Binding { Modifiers = 8, Key = Keys.D, Name = "Show desktop" },
+        new Binding { Modifiers = 8, Key = Keys.E, Name = "Open File Explorer" },
+        new Binding { Modifiers = 8, Key = Keys.G, Name = "Game Bar" },
+        new Binding { Modifiers = 8, Key = Keys.H, Name = "Voice typing" },
+        new Binding { Modifiers = 8, Key = Keys.I, Name = "Settings" },
+        new Binding { Modifiers = 8, Key = Keys.K, Name = "Cast" },
+        new Binding { Modifiers = 8, Key = Keys.L, Name = "Lock computer" },
+        new Binding { Modifiers = 8, Key = Keys.M, Name = "Minimize windows" },
+        new Binding { Modifiers = 8, Key = Keys.N, Name = "Notification center" },
+        new Binding { Modifiers = 8, Key = Keys.P, Name = "Projection settings" },
+        new Binding { Modifiers = 8, Key = Keys.R, Name = "Run dialog" },
+        new Binding { Modifiers = 8, Key = Keys.S, Name = "Windows Search" },
+        new Binding { Modifiers = 8, Key = Keys.T, Name = "Cycle taskbar apps" },
+        new Binding { Modifiers = 8, Key = Keys.U, Name = "Accessibility settings" },
+        new Binding { Modifiers = 8, Key = Keys.V, Name = "Clipboard history" },
+        new Binding { Modifiers = 8, Key = Keys.W, Name = "Widgets" },
+        new Binding { Modifiers = 8, Key = Keys.X, Name = "Quick Link menu" },
+        new Binding { Modifiers = 8, Key = Keys.Z, Name = "Snap layouts" },
+        new Binding { Modifiers = 8, Key = Keys.Tab, Name = "Task View" },
+        new Binding { Modifiers = 8, Key = Keys.Up, Name = "Maximize window" },
+        new Binding { Modifiers = 8, Key = Keys.Down, Name = "Restore or minimize window" },
+        new Binding { Modifiers = 8, Key = Keys.Left, Name = "Snap window left" },
+        new Binding { Modifiers = 8, Key = Keys.Right, Name = "Snap window right" },
+        new Binding { Modifiers = 8, Key = Keys.Space, Name = "Change input language" },
+        new Binding { Modifiers = 8, Key = Keys.OemPeriod, Name = "Emoji panel" },
+        new Binding { Modifiers = 12, Key = Keys.S, Name = "Screen snipping" },
+        new Binding { Modifiers = 12, Key = Keys.M, Name = "Restore minimized windows" },
+        new Binding { Modifiers = 10, Key = Keys.D, Name = "New virtual desktop" },
+        new Binding { Modifiers = 10, Key = Keys.F4, Name = "Close virtual desktop" },
+        new Binding { Modifiers = 10, Key = Keys.Left, Name = "Previous virtual desktop" },
+        new Binding { Modifiers = 10, Key = Keys.Right, Name = "Next virtual desktop" },
+        new Binding { Modifiers = 1, Key = Keys.Tab, Name = "Switch apps" },
+        new Binding { Modifiers = 5, Key = Keys.Tab, Name = "Switch apps in reverse" },
+        new Binding { Modifiers = 1, Key = Keys.F4, Name = "Close active window" },
+        new Binding { Modifiers = 2, Key = Keys.Escape, Name = "Start menu" },
+        new Binding { Modifiers = 6, Key = Keys.Escape, Name = "Task Manager" },
+        new Binding { Modifiers = 3, Key = Keys.Delete, Name = "Windows security screen" },
+        new Binding { Modifiers = 8, Key = Keys.D0, Name = "Open taskbar app 10" },
+        new Binding { Modifiers = 8, Key = Keys.D1, Name = "Open taskbar app 1" },
+        new Binding { Modifiers = 8, Key = Keys.D2, Name = "Open taskbar app 2" },
+        new Binding { Modifiers = 8, Key = Keys.D3, Name = "Open taskbar app 3" },
+        new Binding { Modifiers = 8, Key = Keys.D4, Name = "Open taskbar app 4" },
+        new Binding { Modifiers = 8, Key = Keys.D5, Name = "Open taskbar app 5" },
+        new Binding { Modifiers = 8, Key = Keys.D6, Name = "Open taskbar app 6" },
+        new Binding { Modifiers = 8, Key = Keys.D7, Name = "Open taskbar app 7" },
+        new Binding { Modifiers = 8, Key = Keys.D8, Name = "Open taskbar app 8" },
+        new Binding { Modifiers = 8, Key = Keys.D9, Name = "Open taskbar app 9" },
+        new Binding { Modifiers = 4, Key = Keys.Delete, Name = "Delete without Recycle Bin" },
+        new Binding { Modifiers = 4, Key = Keys.F10, Name = "Context menu" },
+        new Binding { Modifiers = 4, Key = Keys.Tab, Name = "Previous control" },
+        new Binding { Modifiers = 4, Key = Keys.Left, Name = "Extend selection left" },
+        new Binding { Modifiers = 4, Key = Keys.Right, Name = "Extend selection right" },
+        new Binding { Modifiers = 4, Key = Keys.Home, Name = "Select to start of line" },
+        new Binding { Modifiers = 4, Key = Keys.End, Name = "Select to end of line" },
+        new Binding { Modifiers = 1, Key = Keys.Escape, Name = "Cycle open windows" },
+        new Binding { Modifiers = 1, Key = Keys.Space, Name = "Window menu" },
+        new Binding { Modifiers = 1, Key = Keys.Enter, Name = "Item properties" },
+        new Binding { Modifiers = 1, Key = Keys.Left, Name = "Go back" },
+        new Binding { Modifiers = 1, Key = Keys.Right, Name = "Go forward" },
+        new Binding { Modifiers = 1, Key = Keys.PrintScreen, Name = "Copy active window image" },
+        new Binding { Modifiers = 2, Key = Keys.A, Name = "Select all" },
+        new Binding { Modifiers = 2, Key = Keys.C, Name = "Copy" },
+        new Binding { Modifiers = 2, Key = Keys.V, Name = "Paste" },
+        new Binding { Modifiers = 2, Key = Keys.X, Name = "Cut" },
+        new Binding { Modifiers = 2, Key = Keys.Z, Name = "Undo" },
+        new Binding { Modifiers = 2, Key = Keys.Y, Name = "Redo" },
+        new Binding { Modifiers = 2, Key = Keys.F, Name = "Find" },
+        new Binding { Modifiers = 2, Key = Keys.S, Name = "Save document" },
+        new Binding { Modifiers = 2, Key = Keys.P, Name = "Print" },
+        new Binding { Modifiers = 2, Key = Keys.N, Name = "New document or window" },
+        new Binding { Modifiers = 2, Key = Keys.O, Name = "Open document" },
+        new Binding { Modifiers = 2, Key = Keys.W, Name = "Close tab or document" },
+        new Binding { Modifiers = 2, Key = Keys.T, Name = "New tab" },
+        new Binding { Modifiers = 2, Key = Keys.Tab, Name = "Next tab" },
+        new Binding { Modifiers = 6, Key = Keys.Tab, Name = "Previous tab" },
+        new Binding { Modifiers = 6, Key = Keys.N, Name = "New folder in File Explorer" },
+        new Binding { Modifiers = 3, Key = Keys.Tab, Name = "Show app switcher" },
+        new Binding { Modifiers = 10, Key = Keys.O, Name = "On-screen keyboard" },
+        new Binding { Modifiers = 9, Key = Keys.R, Name = "Start or stop game recording" },
+        new Binding { Modifiers = 12, Key = Keys.Left, Name = "Move window to previous monitor" },
+        new Binding { Modifiers = 12, Key = Keys.Right, Name = "Move window to next monitor" },
+        new Binding { Modifiers = 14, Key = Keys.B, Name = "Refresh graphics driver" },
+    }.ToDictionary(Code);
+
+    // Windows can reserve new Win-key combinations independently of our reference catalog.
+    internal static bool UsesKeyboardHook(int id)
+    {
+        return (id & (8 << 8)) != 0 || WindowsDefaults.ContainsKey(id);
+    }
+
+    internal static bool Protected(int id)
+    {
+        return id == ((8 << 8) | (int)Keys.L) || id == ((3 << 8) | (int)Keys.Delete);
+    }
+    delegate IntPtr KeyboardProc(int code, IntPtr message, IntPtr data);
+    [DllImport("user32.dll")] static extern IntPtr SetWindowsHookEx(int type, KeyboardProc callback, IntPtr module, uint thread);
+    [DllImport("user32.dll")] static extern bool UnhookWindowsHookEx(IntPtr hook);
+    [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr message, IntPtr data);
+    [DllImport("kernel32.dll", CharSet = CharSet.Auto)] static extern IntPtr GetModuleHandle(string module);
+    [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+    [DllImport("user32.dll")] static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+    IntPtr keyboardHook;
+    KeyboardProc keyboardCallback;
+    Action<Binding> recordChord;
+    readonly HashSet<int> heldKeys = new HashSet<int>();
+    void SetKeyboardHook(bool needed)
+    {
+        if (needed && keyboardHook == IntPtr.Zero)
+        {
+            keyboardCallback = OnKeyboard;
+            keyboardHook = SetWindowsHookEx(13, keyboardCallback, GetModuleHandle(null), 0);
+        }
+        else if (!needed && keyboardHook != IntPtr.Zero)
+        {
+            UnhookWindowsHookEx(keyboardHook);
+            keyboardHook = IntPtr.Zero;
+            heldKeys.Clear();
+        }
+    }
+
+    IntPtr OnKeyboard(int code, IntPtr message, IntPtr data)
+    {
+        if (code >= 0)
+        {
+            int key = Marshal.ReadInt32(data);
+            bool down = message.ToInt32() == 0x100 || message.ToInt32() == 0x104;
+            if (heldKeys.Contains(key))
+            {
+                if (!down) heldKeys.Remove(key);
+                return new IntPtr(1);
+            }
+            if (down && key != 0xE8 && key != 91 && key != 92 && (key < 160 || key > 165) && (key < 16 || key > 18))
+            {
+                uint mods = (uint)((GetAsyncKeyState(18)<0 ? 1 : 0) | (GetAsyncKeyState(17)<0 ? 2 : 0) |
+                    (GetAsyncKeyState(16)<0 ? 4 : 0) | (GetAsyncKeyState(91)<0 || GetAsyncKeyState(92)<0 ? 8 : 0));
+                int id = ((int)mods << 8) | key;
+                Action action = null;
+                if (mods != 0 && !Protected(id))
+                {
+                    var capture = recordChord;
+                    if (capture != null) action = delegate { capture(new Binding { Key = (Keys)key, Modifiers = mods }); };
+                    else if (!recording && !Paused && Enabled && UsesKeyboardHook(id))
+                    {
+                        var matches = bindings.Where(b => Code(b) == id);
+                        var scoped = matches.Any(b => !string.IsNullOrEmpty(b.Scope)) ? Features.Foreground() : "";
+                        var match = matches.Where(b => Scoped(b, scoped)).OrderByDescending(b => !string.IsNullOrEmpty(b.Scope)).FirstOrDefault();
+                        if (match != null) action = delegate { Run(match); };
+                    }
+                }
+                if (action != null)
+                {
+                    heldKeys.Add(key);
+                    if ((mods & 9) != 0)
+                    {
+                        keybd_event(0xE8, 0, 0, UIntPtr.Zero);
+                        keybd_event(0xE8, 0, 2, UIntPtr.Zero);
+                    }
+                    BeginInvoke(action);
+                    return new IntPtr(1);
+                }
+            }
+        }
+        return CallNextHookEx(IntPtr.Zero, code, message, data);
+    }
     readonly Timer watcher = new Timer { Interval = 250 };
     readonly HashSet<int> registered = new HashSet<int>();
     DateTime until;
@@ -192,27 +366,49 @@ internal sealed partial class HotkeyWindow
     void Sync()
     {
         foreground = Features.Foreground();
-        var desired = new HashSet<int>(bindings.Where(b => !Paused && b.Key != Keys.None && Scoped(b, foreground)).Select(Code));
+        var desired = new HashSet<int>(bindings.Where(b => !recording && !Paused && b.Key != Keys.None && Scoped(b, foreground)).Select(Code));
+        SetKeyboardHook(recording || desired.Any(id => UsesKeyboardHook(id) && !Protected(id)));
+        desired.RemoveWhere(UsesKeyboardHook);
         foreach (var id in registered.Except(desired).ToArray()) { UnregisterHotKey(Handle,id); registered.Remove(id); }
         foreach (var id in desired.Except(registered).ToArray())
             if (RegisterHotKey(Handle,id,(uint)(id >> 8) | NoRepeat,(uint)(id & 255))) registered.Add(id);
-        foreach (var b in bindings) { b.Id = Code(b); b.Active = Scoped(b, foreground) && registered.Contains(b.Id); }
+        foreach (var b in bindings) { b.Id = Code(b); b.Active = Scoped(b, foreground) && (UsesKeyboardHook(b.Id) ? !Protected(b.Id) && !Paused && !recording && keyboardHook != IntPtr.Zero : registered.Contains(b.Id)); }
         tray.Icon = Paused ? SystemIcons.Warning : Icon;
         tray.Text = Paused ? "Windows Quick Launch (paused)" : "Windows Quick Launch";
     }
-    bool Available(Binding b, Binding old)
+    bool recording;
+    internal bool HasAssignments { get { return WindowsDefaults.Count > 0; } }
+    internal IEnumerable<Binding> Owners(Binding candidate, Binding old)
+    {
+        return bindings.Where(x => x != old && candidate.SharesAssignment(x));
+    }
+    internal Binding RecordChord(Form editor)
+    {
+        recording = true;
+        try { Sync(); return Features.Record(editor, callback => recordChord = callback); }
+        finally { recording = false; Sync(); }
+    }
+    internal bool CanRegister(Binding b)
     {
         if (b.Key == Keys.None) return true;
-        if (bindings.Any(x => x != old && Code(x) == Code(b) && string.Equals(x.Scope ?? "", b.Scope ?? "", StringComparison.OrdinalIgnoreCase))) return false;
+        if (Protected(Code(b))) return false;
+        if (UsesKeyboardHook(Code(b)))
+        {
+            bool temporary = keyboardHook == IntPtr.Zero;
+            SetKeyboardHook(true);
+            bool available = keyboardHook != IntPtr.Zero;
+            if (temporary) SetKeyboardHook(false);
+            return available;
+        }
         if (registered.Contains(Code(b))) return true;
         if (!RegisterHotKey(Handle, 0x5000,b.Modifiers | NoRepeat,(uint)b.Key)) return false;
         UnregisterHotKey(Handle, 0x5000); return true;
     }
-    Binding Suggest(Binding current, Binding old)
+    internal Binding Suggest(Binding current, Binding old)
     {
         var suggestion = new Binding { Key = current.Key, Scope = current.Scope };
         foreach (uint flags in new uint[]{3,6,5,7,10,11,14})
-        { suggestion.Modifiers = flags; if (Available(suggestion,old)) return suggestion; }
+        { suggestion.Modifiers = flags; if (!Owners(suggestion,old).Any() && CanRegister(suggestion)) return suggestion; }
         return null;
     }
     static bool Missing(Binding b)
@@ -249,7 +445,7 @@ internal sealed partial class HotkeyWindow
         menu.Items.Add("Export assignments",null,delegate { Backup(false); });
         menu.Items.Add("Import assignments",null,delegate { Backup(true); });
         menu.Opening += delegate { repair.Enabled = !browsing && Selected != null && Missing(Selected); start.Checked = Startup; };
-        more.Click += delegate { menu.Show(more,0,more.Height); }; rail.Controls.Add(more, 0, 4);
+        more.Click += delegate { menu.Show(more,0,more.Height); }; rail.Controls.Add(more, 0, 5);
         trayMenu.Items.Add("Open palette",null,delegate { Palette(); });
         trayMenu.Items.Add("Pause for 15 minutes",null,delegate { Pause(TimeSpan.FromMinutes(15)); });
         trayMenu.Items.Add("Pause for one hour",null,delegate { Pause(TimeSpan.FromHours(1)); });
@@ -259,7 +455,7 @@ internal sealed partial class HotkeyWindow
             if ((until != default(DateTime) && !Paused) || (bindings.Any(b => !string.IsNullOrEmpty(b.Scope)) && Features.Foreground() != foreground))
             { if (!Paused) until = default(DateTime); Sync(); RefreshList(); }
         };
-        FormClosed += delegate { watcher.Dispose(); menu.Dispose(); };
+        FormClosed += delegate { SetKeyboardHook(false); watcher.Dispose(); menu.Dispose(); };
     }
     void Palette()
     {

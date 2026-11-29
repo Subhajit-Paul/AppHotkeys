@@ -8,6 +8,10 @@ Download Windows Quick Launch.exe from the Releases page and open it. Choose **B
 
 Close the window or click **More actions ? Hide to tray** to keep shortcuts active in the background. Double-click the tray icon to edit assignments, or right-click it and choose **Exit** to stop the app. Assignments are saved in your Windows profile and are activated each time you open Windows Quick Launch.
 
+Open **Key assignments** to browse saved assignments alongside documented Windows and common application defaults. Filter by **Shift**, **Alt**, **Ctrl**, and **Win** together, or search by action. Choose **Use for new action** or **Use for saved action**, then review the original behavior in the editor. Choose **Release keys** on a saved assignment to return those keys to their usual behavior. Pausing or exiting also suspends overrides.
+
+The default list is a reference, not a live inventory of third-party programs. Some defaults depend on your Windows version, settings, or focused app. Overrides apply on the ordinary Windows desktop, globally or in the app specified under **Advanced options**. The viewer marks Win+L and Ctrl+Alt+Delete as protected. [Microsoft's Windows shortcut reference](https://support.microsoft.com/en-us/accessibility/windows/keyboard-shortcuts-in-windows).
+
 Windows may reserve a key combination or another app may already be using it. Choose another combination or click **More actions ? Retry unavailable shortcuts** once the combination is free.
 
 ## Build
