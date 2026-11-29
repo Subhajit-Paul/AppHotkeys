@@ -4,11 +4,11 @@ Windows Quick Launch is a Windows desktop app for assigning global keyboard shor
 
 ## Use
 
-Download Windows Quick Launch.exe from the Releases page and open it. Click **Add shortcut**, browse to an executable or a Windows shortcut, and choose a modifier and key. You can also enter an app URI such as `ms-settings:`.
+Download Windows Quick Launch.exe from the Releases page and open it. Choose **Browse apps** to search installed apps by name and logo. Select an app and click **Assign shortcut**, or double-click to open it. Use **New shortcut** for a file, folder, or website. You can also enter an app URI such as `ms-settings:`.
 
-Close the window or click **Hide to tray** to keep shortcuts active in the background. Double-click the tray icon to edit assignments, or right-click it and choose **Exit** to stop the app. Assignments are saved in your Windows profile and are activated each time you open Windows Quick Launch.
+Close the window or click **More actions ? Hide to tray** to keep shortcuts active in the background. Double-click the tray icon to edit assignments, or right-click it and choose **Exit** to stop the app. Assignments are saved in your Windows profile and are activated each time you open Windows Quick Launch.
 
-Windows may reserve a key combination or another app may already be using it. Choose another combination or click **Retry unavailable** once the combination is free.
+Windows may reserve a key combination or another app may already be using it. Choose another combination or click **More actions ? Retry unavailable shortcuts** once the combination is free.
 
 ## Build
 
@@ -22,4 +22,4 @@ Press **Ctrl + Alt + Space** to search saved actions and press Enter to run one.
 
 Use **Advanced options** to always launch an app or limit a shortcut to a foreground executable such as notepad.exe. By default, executable targets and simple Windows shortcuts bring an existing window forward when possible.
 
-The **Actions** menu supports launch groups, startup at sign-in, locating missing files, and XML backup and restore. Imports update matching action IDs, preserve unrelated entries, and report missing targets and shortcut conflicts.
+The **More actions** menu supports launch groups, startup at sign-in, locating missing files, and XML backup and restore. Imports update matching action IDs, preserve unrelated entries, and report missing targets and shortcut conflicts.

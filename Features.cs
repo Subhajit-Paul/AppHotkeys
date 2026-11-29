@@ -42,7 +42,18 @@ internal static class Features
             } catch { }
         return false;
     }
-    internal static IEnumerable<string> Apps()
+    internal const string PackagedPrefix = @"shell:AppsFolder\";
+
+    internal static string AppSource(Binding b)
+    {
+        string path = b.Target ?? "";
+        if (path.StartsWith(PackagedPrefix, StringComparison.OrdinalIgnoreCase)) return "Windows app";
+        if (!path.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) return "Desktop app";
+        string parent = Path.GetFileName(Path.GetDirectoryName(path));
+        return string.Equals(parent, "Programs", StringComparison.OrdinalIgnoreCase) ? "Start menu" : "Start menu   /   " + parent;
+    }
+
+    internal static IEnumerable<Binding> Apps()
     {
         var paths = new List<string>();
         foreach (var root in new[]{ Environment.SpecialFolder.Programs, Environment.SpecialFolder.CommonPrograms })
@@ -59,36 +70,82 @@ internal static class Features
         }
         foreach (var p in Process.GetProcesses())
             using (p) try { if (p.MainWindowHandle != IntPtr.Zero) paths.Add(p.MainModule.FileName); } catch { }
-        return paths.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(Binding.Friendly);
+        var apps = paths.Distinct(StringComparer.OrdinalIgnoreCase).Select(path => new Binding { Target = path }).ToList();
+        // Packaged applications may have no .lnk file in either Start menu directory.
+        dynamic shell = null, folder = null, entries = null;
+        try
+        {
+            shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application"));
+            folder = shell.NameSpace("shell:AppsFolder");
+            if (folder != null)
+            {
+                entries = folder.Items();
+                for (int i = 0; i < entries.Count; i++)
+                {
+                    dynamic item = entries.Item(i);
+                    try
+                    {
+                        string id = item.Path;
+                        if (!string.IsNullOrEmpty(id) && id.Contains("!") && !Path.IsPathRooted(id))
+                            apps.Add(new Binding { Name = item.Name, Target = PackagedPrefix + id });
+                    }
+                    finally { if (item != null) Marshal.ReleaseComObject(item); }
+                }
+            }
+        }
+        catch (COMException) { }
+        finally
+        {
+            if (entries != null) Marshal.ReleaseComObject(entries);
+            if (folder != null) Marshal.ReleaseComObject(folder);
+            if (shell != null) Marshal.ReleaseComObject(shell);
+        }
+        return apps.OrderBy(b => b.Title, StringComparer.CurrentCultureIgnoreCase);
     }
-    internal static T Pick<T>(Form owner, string title, IEnumerable<T> source, Func<T,string> label) where T : class
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr SendMessage(IntPtr window, int message, IntPtr parameter, string text);
+    internal static void SearchCue(TextBox box, string hint)
     {
-        using (var f = new Form { Text = title, StartPosition = FormStartPosition.CenterParent, Size = new Size(620,460) })
+        SendMessage(box.Handle, 0x1501, new IntPtr(1), hint);
+    }
+
+    internal static Binding Pick(Form owner, bool apps, IEnumerable<Binding> source)
+    {
+        using (var f = new Form { Text = apps ? "Find an app" : "Action palette", StartPosition = FormStartPosition.CenterParent, Size = new Size(640, 490) })
         {
             LaunchStyle.Style(f);
-            f.Padding = new Padding(16);
-            var search = new TextBox { Dock = DockStyle.Top };
-            var list = new ListBox { Dock = DockStyle.Fill };
-            var go = new Button { Text = "Open", Dock = DockStyle.Bottom, DialogResult = DialogResult.OK };
+            f.Padding = new Padding(18);
+            var search = new TextBox { Dock = DockStyle.Top, AccessibleName = "Search" };
+            var list = new ActionList { AccessibleName = apps ? "Installed apps" : "Saved actions" };
+            var go = new Button { Text = apps ? "Choose app" : "Open", Dock = DockStyle.Bottom, DialogResult = DialogResult.OK };
             LaunchStyle.ButtonStyle(go, true);
-            var items = source.ToList();
-            List<T> shown = null;
+            var empty = new Label { Text = "No matching actions", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter };
+            var items = source.Select(b => new ActionRow { Name = b.Title, Action = b,
+                Detail = apps ? AppSource(b) : b.Group ? b.Members.Count + " actions" : b.Target, Shortcut = apps ? null : b.ToString() }).ToList();
             Action filter = delegate {
-                shown = items.Where(x => label(x).IndexOf(search.Text, StringComparison.CurrentCultureIgnoreCase) >= 0).ToList();
-                list.Items.Clear(); list.Items.AddRange(shown.Select(label).ToArray());
-                if (shown.Count > 0) list.SelectedIndex = 0;
-                go.Enabled = shown.Count > 0;
+                list.BeginUpdate();
+                list.Items.Clear();
+                foreach (var row in items)
+                    if ((row.Name + " " + row.Shortcut).IndexOf(search.Text, StringComparison.CurrentCultureIgnoreCase) >= 0) list.Items.Add(row);
+                list.EndUpdate();
+                bool found = list.Items.Count > 0;
+                if (found) list.SelectedIndex = 0;
+                go.Enabled = list.Visible = found;
+                empty.Visible = !found;
             };
-            filter(); search.TextChanged += delegate { filter(); };
-            search.KeyDown += delegate(object sender, KeyEventArgs e) { if (e.KeyCode == Keys.Down) list.Focus(); };
+            filter();
+            search.TextChanged += delegate { filter(); };
+            search.KeyDown += delegate(object sender, KeyEventArgs e) { if (e.KeyCode == Keys.Down && list.Items.Count > 0) { list.Focus(); e.SuppressKeyPress = true; } };
             list.DoubleClick += delegate { go.PerformClick(); };
-            var caption = new Label { Text = "Search", AutoSize = true, Dock = DockStyle.Top };
-            search.AccessibleName = "Search";
-            f.Controls.AddRange(new Control[]{ list, search, caption, go }); f.AcceptButton = go;
-            f.Shown += delegate { search.Focus(); };
-            return f.ShowDialog(owner) == DialogResult.OK && list.SelectedIndex >= 0 ? shown[list.SelectedIndex] : null;
+            var bar = new Panel { Dock = DockStyle.Top, Height = search.PreferredHeight + 12 };
+            bar.Controls.Add(search);
+            f.Controls.AddRange(new Control[]{ list, empty, bar, go });
+            f.AcceptButton = go;
+            f.Shown += delegate { SearchCue(search, apps ? "Search apps" : "Search saved actions"); search.Focus(); };
+            return f.ShowDialog(owner) == DialogResult.OK && list.SelectedItem != null ? ((ActionRow)list.SelectedItem).Action : null;
         }
     }
+
     internal static Binding Record(Form owner)
     {
         using (var f = new Form { Text = "Press a shortcut", ClientSize = new Size(470,100), StartPosition = FormStartPosition.CenterParent, KeyPreview = true })
@@ -172,32 +229,27 @@ internal sealed partial class HotkeyWindow
         if (!Scoped(b,foreground)) return "Waiting for app";
         return b.Active ? "Active" : "Unavailable";
     }
-    string IconKey(Binding b)
-    {
-        string target = Environment.ExpandEnvironmentVariables(b.Target ?? "");
-        if (!list.SmallImageList.Images.ContainsKey(target) && File.Exists(target))
-            try { using (var icon = Icon.ExtractAssociatedIcon(target)) if (icon != null) list.SmallImageList.Images.Add(target,icon.ToBitmap()); } catch { }
-        return list.SmallImageList.Images.ContainsKey(target) ? target : "default";
-    }
     void Pause(TimeSpan span)
     {
         until = span == TimeSpan.MaxValue ? DateTime.MaxValue : DateTime.UtcNow.Add(span);
         Sync(); RefreshList();
     }
-    void Setup(FlowLayoutPanel toolbar)
+    void Setup(TableLayoutPanel rail)
     {
-        list.SmallImageList = new ImageList { ImageSize = new Size(32, 32), ColorDepth = ColorDepth.Depth32Bit };
-        list.SmallImageList.Images.Add("default",Icon);
-        var more = new Button { Text = "Actions", AutoSize = true };
+        var more = new Button { Text = "More actions", Dock = DockStyle.Fill };
+        LaunchStyle.ButtonStyle(more, false);
         var menu = new ContextMenuStrip { Font = LaunchStyle.Body };
         menu.Items.Add("Open palette",null,delegate { Palette(); });
         menu.Items.Add("Create launch group",null,delegate { CreateGroup(); });
         var repair = menu.Items.Add("Locate missing file",null,delegate { Repair(Selected); });
         var start = menu.Items.Add("Start with Windows",null,delegate { ToggleStartup(); }) as ToolStripMenuItem;
+        menu.Items.Add("Retry unavailable shortcuts",null,delegate { Sync(); RefreshList(); });
+        menu.Items.Add("Hide to tray",null,delegate { Hide(); });
+        menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Export assignments",null,delegate { Backup(false); });
         menu.Items.Add("Import assignments",null,delegate { Backup(true); });
-        menu.Opening += delegate { repair.Enabled = Selected != null && Missing(Selected); start.Checked = Startup; };
-        more.Click += delegate { menu.Show(more,0,more.Height); }; toolbar.Controls.Add(more);
+        menu.Opening += delegate { repair.Enabled = !browsing && Selected != null && Missing(Selected); start.Checked = Startup; };
+        more.Click += delegate { menu.Show(more,0,more.Height); }; rail.Controls.Add(more, 0, 4);
         trayMenu.Items.Add("Open palette",null,delegate { Palette(); });
         trayMenu.Items.Add("Pause for 15 minutes",null,delegate { Pause(TimeSpan.FromMinutes(15)); });
         trayMenu.Items.Add("Pause for one hour",null,delegate { Pause(TimeSpan.FromHours(1)); });
@@ -214,7 +266,7 @@ internal sealed partial class HotkeyWindow
         if (paletteOpen) return;
         Binding selected;
         paletteOpen = true;
-        try { selected = Features.Pick(this,"Action palette",bindings.Where(x => !x.Palette),x => x.Title + "     " + x); }
+        try { selected = Features.Pick(this,false,bindings.Where(x => !x.Palette)); }
         finally { paletteOpen = false; }
         if (selected != null) Run(selected);
     }
@@ -225,6 +277,11 @@ internal sealed partial class HotkeyWindow
         if (Missing(b)) { RestoreWindow(); Repair(b); return; }
         try {
             string path = Environment.ExpandEnvironmentVariables(b.Target);
+            if (path.StartsWith(Features.PackagedPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                using (Process.Start("explorer.exe", "\"" + path.Replace("\"", "") + "\"")) { }
+                return;
+            }
             if (!b.AlwaysLaunch && Features.Focus(path)) return;
             using (Process.Start(new ProcessStartInfo(path) { UseShellExecute = true })) { }
         } catch (Exception ex) { tray.ShowBalloonTip(5000,"Could not open action",ex.Message,ToolTipIcon.Error); }
@@ -248,13 +305,14 @@ internal sealed partial class HotkeyWindow
             LaunchStyle.Style(f);
             f.ClientSize = new Size(520, 370);
             f.Padding = new Padding(16);
-            var choices = new CheckedListBox { Dock = DockStyle.Fill, CheckOnClick = true };
-            choices.Items.AddRange(items.Select(x => x.Title).ToArray());
+            var choices = new ActionList { AccessibleName = "Group members", SelectionMode = SelectionMode.MultiSimple };
+            foreach (var item in items)
+                choices.Items.Add(new ActionRow { Action = item, Name = item.Title, Detail = item.Target, Shortcut = item.ToString() });
             var next = new Button { Text = "Continue",Dock = DockStyle.Bottom,DialogResult = DialogResult.OK };
             LaunchStyle.ButtonStyle(next, true);
             f.Controls.AddRange(new Control[]{ choices,next });
-            if (f.ShowDialog(this) != DialogResult.OK || choices.CheckedIndices.Count == 0) return;
-            Edit(new Binding { Uid = Guid.NewGuid().ToString(), Name = "Launch group", Members = choices.CheckedIndices.Cast<int>().Select(i => items[i].Uid).ToList() },true);
+            if (f.ShowDialog(this) != DialogResult.OK || choices.SelectedIndices.Count == 0) return;
+            Edit(new Binding { Uid = Guid.NewGuid().ToString(), Name = "Launch group", Members = choices.SelectedIndices.Cast<int>().Select(i => items[i].Uid).ToList() },true);
         }
     }
     void Backup(bool import)

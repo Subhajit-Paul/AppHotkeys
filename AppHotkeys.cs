@@ -86,9 +86,9 @@ internal sealed class Editor : Form
     private readonly TextBox target = new TextBox { Width = 325 };
     public Binding Value { get; private set; }
 
-    public Editor(Binding old)
+    public Editor(Binding old, bool creating)
     {
-        Text = old == null ? "Add shortcut" : "Edit shortcut";
+        Text = old == null || creating ? "New shortcut" : "Edit shortcut";
         StartPosition = FormStartPosition.CenterParent;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = MinimizeBox = false;
@@ -108,13 +108,19 @@ internal sealed class Editor : Form
         var members = old != null && old.Group ? new List<string>(old.Members) : new List<string>();
         var find = new Button { Text = "Find app", AutoSize = true };
         find.Click += delegate {
-            var app = Features.Pick(this, "Find an app", Features.Apps(), Binding.Friendly);
-            if (app != null) target.Text = app;
+            var app = Features.Pick(this, true, Features.Apps());
+            if (app != null) { target.Text = app.Target; if (string.IsNullOrWhiteSpace(name.Text)) name.Text = app.Title; }
         };
         if (!palette && members.Count == 0)
         {
             panel.Controls.Add(new Label { Text = "App, file, folder or website", AutoSize = true });
-            panel.Controls.Add(Row(target, browse, find));
+            var images = new ShellImages();
+            var preview = new PictureBox { Size = new Size(34, 34), SizeMode = PictureBoxSizeMode.Zoom };
+            var delay = new System.Windows.Forms.Timer { Interval = 280 };
+            target.TextChanged += delegate { delay.Stop(); delay.Start(); };
+            delay.Tick += delegate { delay.Stop(); preview.Image = target.TextLength == 0 ? null : images.Get(target.Text); };
+            Disposed += delegate { delay.Dispose(); images.Dispose(); };
+            panel.Controls.Add(Row(preview, target, find, browse));
             AllowDrop = true;
             DragEnter += delegate(object sender, DragEventArgs e) { if (e.Data.GetDataPresent(DataFormats.FileDrop)) e.Effect = DragDropEffects.Copy; };
             DragDrop += delegate(object sender, DragEventArgs e) { target.Text = ((string[])e.Data.GetData(DataFormats.FileDrop))[0]; };
@@ -187,7 +193,15 @@ internal sealed partial class HotkeyWindow : Form
     private const uint NoRepeat = 0x4000;
     private static readonly string Config = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AppHotkeys", "shortcuts.xml");
     private static readonly XmlSerializer Serializer = new XmlSerializer(typeof(List<Binding>));
-    private readonly ListView list = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, MultiSelect = false, HideSelection = false };
+    private readonly ActionList list = new ActionList { AccessibleName = "Actions" };
+    private readonly TextBox search = new TextBox { Dock = DockStyle.Top, AccessibleName = "Filter library" };
+    private readonly Label heading = new Label { AutoSize = true, Font = LaunchStyle.Heading };
+    private readonly Label empty = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter };
+    private readonly Button launch = new Button { Text = "Open" };
+    private readonly Button savedPage = new Button { Text = "My shortcuts" };
+    private readonly Button appsPage = new Button { Text = "Browse apps" };
+    private List<Binding> catalog;
+    private bool browsing;
     private readonly NotifyIcon tray = new NotifyIcon { Icon = SystemIcons.Application, Text = "Windows Quick Launch" };
     private readonly ContextMenuStrip trayMenu = new ContextMenuStrip();
     private readonly Button edit = new Button { Text = "Edit", AutoSize = true };
@@ -199,31 +213,35 @@ internal sealed partial class HotkeyWindow : Form
     public HotkeyWindow()
     {
         Text = "Windows Quick Launch";
-        Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+        Icon = Icon.ExtractAssociatedIcon(typeof(HotkeyWindow).Assembly.Location);
         StartPosition = FormStartPosition.CenterScreen;
         LaunchStyle.Style(this);
-        Padding = new Padding(20);
-        ClientSize = new Size(920, 510);
-        MinimumSize = new Size(640, 360);
-        list.Columns.Add("Action", 260);
-        list.Columns.Add("Shortcut", 205);
-        list.Columns.Add("Active app", 150);
-        list.Columns.Add("Status", 156);
-        list.BorderStyle = BorderStyle.FixedSingle;
-        list.HeaderStyle = ColumnHeaderStyle.Nonclickable;
-        list.ClientSizeChanged += delegate {
-            list.Columns[0].Width = Math.Max(150, list.ClientSize.Width - list.Columns.Cast<ColumnHeader>().Skip(1).Sum(c => c.Width) - SystemInformation.VerticalScrollBarWidth - 4);
-        };
-        var header = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2, Padding = new Padding(0, 0, 0, 14) };
-        header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        ClientSize = new Size(970, 610);
+        MinimumSize = new Size(700, 430);
+        var rail = new TableLayoutPanel { Dock = DockStyle.Left, Width = 202, ColumnCount = 1, RowCount = 5,
+            Padding = new Padding(14, 24, 14, 16), BackColor = SystemInformation.HighContrast ? SystemColors.Window : Color.FromArgb(240, 241, 249) };
+        rail.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        foreach (var size in new[] { 62, 50, 50 }) rail.RowStyles.Add(new RowStyle(SizeType.Absolute, size));
+        rail.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        rail.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        var brand = new Label { Text = "Quick Launch", Font = new Font(Font,FontStyle.Bold), Dock = DockStyle.Fill,
+            Image = Icon.ToBitmap(), ImageAlign = ContentAlignment.MiddleLeft, TextAlign = ContentAlignment.MiddleRight };
+        rail.Controls.Add(brand,0,0);
+        rail.Controls.Add(savedPage,0,1);
+        rail.Controls.Add(appsPage,0,2);
+        savedPage.Click += delegate { SwitchPage(false); };
+        appsPage.Click += delegate { SwitchPage(true); };
+        foreach (var nav in new[] { savedPage, appsPage }) { nav.Dock = DockStyle.Fill; nav.TextAlign = ContentAlignment.MiddleLeft; }
+        var content = new Panel { Dock = DockStyle.Fill, Padding = new Padding(24, 21, 24, 14) };
+        var header = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2, Padding = new Padding(0,0,0,12) };
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
         header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        header.Controls.Add(new Label { Text = "Shortcuts", Font = LaunchStyle.Heading, AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
-        var toolbar = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, Padding = new Padding(0, 10, 0, 0) };
-        var add = new Button { Text = "Add shortcut", AutoSize = true };
-        var retry = new Button { Text = "Retry unavailable", AutoSize = true };
-        var hide = new Button { Text = "Hide to tray", AutoSize = true };
+        header.Controls.Add(heading,0,0);
+        var toolbar = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, Padding = new Padding(0,10,0,0) };
+        var add = new Button { Text = "New shortcut" };
         add.Click += delegate { Edit(null); };
-        edit.Click += delegate { if (Selected != null) Edit(Selected); };
+        launch.Click += delegate { if (Selected != null) Run(Selected); };
+        edit.Click += delegate { EditSelected(); };
         remove.Click += delegate {
             var old = Selected;
             if (old == null || old.Palette) return;
@@ -234,22 +252,28 @@ internal sealed partial class HotkeyWindow : Form
             Sync();
             RefreshList();
         };
-        retry.Click += delegate {
-            Sync();
-            RefreshList();
-        };
-        hide.Click += delegate { Hide(); };
         header.Controls.Add(add, 1, 0);
         LaunchStyle.ButtonStyle(add, true);
-        toolbar.Controls.AddRange(new Control[] { edit, remove, retry, hide });
+        toolbar.Controls.AddRange(new Control[] { launch, edit, remove });
         list.SelectedIndexChanged += delegate { UpdateButtons(); };
-        list.DoubleClick += delegate { if (Selected != null) Edit(Selected); };
-        Setup(toolbar);
-        Controls.Add(list);
+        list.DoubleClick += delegate { if (Selected != null) Run(Selected); };
+        list.KeyDown += delegate(object sender, KeyEventArgs e) { if (e.KeyCode == Keys.Enter && Selected != null) { Run(Selected); e.Handled = true; } };
+        Setup(rail);
         foreach (Button button in toolbar.Controls) LaunchStyle.ButtonStyle(button, false);
         trayMenu.Font = LaunchStyle.Body;
-        Controls.Add(toolbar);
-        Controls.Add(header);
+        var searchBar = new Panel { Dock = DockStyle.Top, Height = search.PreferredHeight + 16 };
+        searchBar.Controls.Add(search);
+        search.TextChanged += delegate { RefreshList(); };
+        search.KeyDown += delegate(object sender, KeyEventArgs e) {
+            if (e.KeyCode == Keys.Down && list.Items.Count > 0) { list.Focus(); list.SelectedIndex = 0; e.SuppressKeyPress = true; }
+        };
+        content.Controls.Add(list);
+        content.Controls.Add(empty);
+        content.Controls.Add(toolbar);
+        content.Controls.Add(searchBar);
+        content.Controls.Add(header);
+        Controls.Add(content);
+        Controls.Add(rail);
         trayMenu.Items.Add("Open Windows Quick Launch", null, delegate { RestoreWindow(); });
         trayMenu.Items.Add("Exit", null, delegate { exiting = true; Close(); });
         tray.ContextMenuStrip = trayMenu;
@@ -280,25 +304,53 @@ internal sealed partial class HotkeyWindow : Form
             Sync();
             watcher.Start();
             if (Environment.GetCommandLineArgs().Contains("--tray")) Hide();
-            RefreshList();
+            SwitchPage(!bindings.Any(b => !b.Palette));
         };
         UpdateButtons();
     }
 
     private Binding Selected
     {
-        get { return list.SelectedItems.Count == 0 ? null : (Binding)list.SelectedItems[0].Tag; }
+        get { var row = list.SelectedItem as ActionRow; return row == null ? null : row.Action; }
+    }
+
+    private void EditSelected()
+    {
+        if (Selected == null) return;
+        if (browsing)
+            Edit(new Binding { Uid = Guid.NewGuid().ToString(), Target = Selected.Target, Name = Selected.Name }, true);
+        else Edit(Selected);
+    }
+
+    private void SwitchPage(bool apps)
+    {
+        browsing = apps;
+        if (apps && catalog == null)
+            catalog = Features.Apps().ToList();
+        heading.Text = apps ? "Browse apps" : "My shortcuts";
+        LaunchStyle.ButtonStyle(savedPage, !apps);
+        LaunchStyle.ButtonStyle(appsPage, apps);
+        foreach (var nav in new[] { savedPage, appsPage })
+        {
+            nav.FlatAppearance.BorderSize = 0;
+            if ((nav == appsPage) != apps) nav.BackColor = nav.Parent.BackColor;
+        }
+        search.Clear();
+        Features.SearchCue(search, apps ? "Search installed apps" : "Search shortcuts");
+        RefreshList();
     }
 
     private void UpdateButtons()
     {
-        edit.Enabled = Selected != null;
+        launch.Enabled = edit.Enabled = Selected != null;
+        edit.Text = browsing ? "Assign shortcut" : "Edit";
+        remove.Visible = !browsing;
         remove.Enabled = Selected != null && !Selected.Palette;
     }
 
     private void Edit(Binding old, bool creating = false)
     {
-        using (var editor = new Editor(old))
+        using (var editor = new Editor(old, creating))
         {
             while (editor.ShowDialog(this) == DialogResult.OK)
             {
@@ -318,7 +370,9 @@ internal sealed partial class HotkeyWindow : Form
                 if (!Save(updated)) return;
                 Sync();
                 if (first && !current.Palette && !Startup && MessageBox.Show(this, "Keep shortcuts active after sign-in?", Text, MessageBoxButtons.YesNo) == DialogResult.Yes) ToggleStartup();
-                RefreshList();
+                SwitchPage(false);
+                for (int i = 0; i < list.Items.Count; i++)
+                    if (((ActionRow)list.Items[i]).Action == current) list.SelectedIndex = i;
                 return;
             }
         }
@@ -346,15 +400,24 @@ internal sealed partial class HotkeyWindow : Form
 
     private void RefreshList()
     {
+        var selected = Selected;
+        var top = list.TopIndex;
         list.BeginUpdate();
         list.Items.Clear();
-        foreach (var binding in bindings)
+        foreach (var binding in browsing ? catalog : bindings)
         {
-            var row = new ListViewItem(new[] { binding.Title, binding.ToString(), string.IsNullOrEmpty(binding.Scope) ? "Any app" : binding.Scope, Status(binding) });
-            row.ImageKey = IconKey(binding);
-            row.Tag = binding;
-            list.Items.Add(row);
+            string detail = browsing ? Features.AppSource(binding) : Status(binding) + "   ?   " +
+                (binding.Palette ? "Search saved actions" : binding.Group ? binding.Members.Count + " actions" : binding.Target);
+            if (!string.IsNullOrEmpty(binding.Scope)) detail = binding.Scope + "   ?   " + detail;
+            if ((binding.Title + " " + detail + " " + binding).IndexOf(search.Text, StringComparison.CurrentCultureIgnoreCase) < 0) continue;
+            var row = new ActionRow { Action = binding, Name = binding.Title, Detail = detail, Shortcut = browsing ? null : binding.ToString() };
+            int index = list.Items.Add(row);
+            if (binding == selected) list.SelectedIndex = index;
         }
+        if (top > 0 && top < list.Items.Count) list.TopIndex = top;
+        empty.Text = search.TextLength > 0 ? "No matches. Try another search." : "No apps found.";
+        list.Visible = list.Items.Count > 0;
+        empty.Visible = !list.Visible && list.Items.Count == 0;
         list.EndUpdate();
         UpdateButtons();
     }

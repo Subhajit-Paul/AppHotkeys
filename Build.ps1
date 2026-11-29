@@ -10,5 +10,5 @@ if (!(Test-Path -LiteralPath $compiler)) {
 $source = Join-Path $PSScriptRoot 'AppHotkeys.cs'
 [IO.Directory]::CreateDirectory($OutputDirectory) | Out-Null
 $output = Join-Path $OutputDirectory 'Windows Quick Launch.exe'
-& $compiler /nologo /target:winexe "/win32manifest:$PSScriptRoot\app.manifest" "/win32icon:$PSScriptRoot\logo.ico" /optimize+ /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "/out:$output" $source (Join-Path $PSScriptRoot 'Features.cs')
+& $compiler /nologo /target:winexe "/win32manifest:$PSScriptRoot\app.manifest" "/win32icon:$PSScriptRoot\logo.ico" /optimize+ /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "/out:$output" $source (Join-Path $PSScriptRoot 'Features.cs') (Join-Path $PSScriptRoot 'Library.cs')
 if ($LASTEXITCODE -ne 0) { throw "Compilation failed with exit code $LASTEXITCODE." }
